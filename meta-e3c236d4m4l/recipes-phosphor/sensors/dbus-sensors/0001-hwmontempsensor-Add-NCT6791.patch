@@ -1,0 +1,30 @@
+From 8cc7509817bd3e2bddcabe7913b52eb3478b508b Mon Sep 17 00:00:00 2001
+From: ByteBrigand <138805692+ByteBrigand@users.noreply.github.com>
+Date: Thu, 29 Oct 2026 21:42:09 +0100
+Subject: [PATCH] hwmontempsensor: Add NCT6791
+
+The Nuvoton NCT6791D Super I/O exposes its hardware monitor to the BMC
+over SMBus and is supported by the kernel nct6775-i2c driver.  It is
+used, for example, on the ASRock Rack E3C236D4M-4L.
+
+Upstream-Status: Pending
+
+---
+ src/hwmon-temp/HwmonTempMain.cpp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/hwmon-temp/HwmonTempMain.cpp b/src/hwmon-temp/HwmonTempMain.cpp
+index 87f1b38..ec7c5d5 100644
+--- a/src/hwmon-temp/HwmonTempMain.cpp
++++ b/src/hwmon-temp/HwmonTempMain.cpp
+@@ -84,6 +84,7 @@ static constexpr auto sensorTypes =
+         {"MAX6639", I2CDeviceType{"max6639", true}},
+         {"MCP9600", I2CDeviceType{"mcp9600", false}},
+         {"NCT6779", I2CDeviceType{"nct6779", true}},
++        {"NCT6791", I2CDeviceType{"nct6791", true}},
+         {"NCT7802", I2CDeviceType{"nct7802", true}},
+         {"PT5161L", I2CDeviceType{"pt5161l", true}},
+         {"SBTSI", I2CDeviceType{"sbtsi", true}},
+-- 
+2.47.3
+

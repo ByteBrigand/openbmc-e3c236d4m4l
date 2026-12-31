@@ -1,0 +1,10 @@
+[Unit]
+Description=Obtain or renew the BMC HTTPS certificate from Let's Encrypt
+Wants=network-online.target
+After=network-online.target time-sync.target
+After=xyz.openbmc_project.Certs.Manager.Server.Https.service
+ConditionPathExists=@TOKEN_FILE@
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/acme-bmc/renew

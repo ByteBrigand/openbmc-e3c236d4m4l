@@ -1,0 +1,48 @@
+From ee0815ea30089a9d427936dda0bb441976729bcb Mon Sep 17 00:00:00 2001
+From: ByteBrigand <138805692+ByteBrigand@users.noreply.github.com>
+Date: Thu, 29 Oct 2026 22:37:04 +0100
+Subject: [PATCH] hwmon: peci: cputemp: Hide DTS margin on Skylake/Kaby Lake
+ client
+
+On a Xeon E3-1270 v6 the PCS package thermal margin decodes to about
+-102 C with the 10.6 format, so it is meaningless.  Don't expose the
+DTS channel for generations without a thermal margin decoder.
+
+Upstream-Status: Pending
+
+---
+ drivers/hwmon/peci/cputemp.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/hwmon/peci/cputemp.c b/drivers/hwmon/peci/cputemp.c
+index ab383b6..bd0c3f1 100644
+--- a/drivers/hwmon/peci/cputemp.c
++++ b/drivers/hwmon/peci/cputemp.c
+@@ -342,6 +342,10 @@ static umode_t cputemp_is_visible(const void *data, enum hwmon_sensor_types type
+ 	if (channel >= CPUTEMP_CHANNEL_NUMS)
+ 		return 0;
+ 
++	/* Generations without a known DTS margin encoding don't expose it */
++	if (channel == channel_dts && !priv->gen_info->thermal_margin_to_millidegree)
++		return 0;
++
+ 	if (channel < channel_core)
+ 		return 0444;
+ 
+@@ -563,9 +567,12 @@ static const struct cpu_info cpu_skx = {
+ 	.thermal_margin_to_millidegree = &dts_ten_dot_six_to_millidegree,
+ };
+ 
++/*
++ * The package thermal margin read on client parts does not decode to a
++ * sensible value with either known encoding, so leave DTS unexposed.
++ */
+ static const struct cpu_info cpu_skl = {
+ 	.min_peci_revision = 0x30,
+-	.thermal_margin_to_millidegree = &dts_ten_dot_six_to_millidegree,
+ };
+ 
+ static const struct cpu_info cpu_icx = {
+-- 
+2.47.3
+

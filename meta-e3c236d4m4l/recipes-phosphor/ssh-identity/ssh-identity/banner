@@ -1,0 +1,6 @@
+
+  OpenBMC on ASRock Rack E3C236D4M-4L
+
+  Verify the SSH key fingerprint before trusting this host:
+      https://<this BMC>/
+

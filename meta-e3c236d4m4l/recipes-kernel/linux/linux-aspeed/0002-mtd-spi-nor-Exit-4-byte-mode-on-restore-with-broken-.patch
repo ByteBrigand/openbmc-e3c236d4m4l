@@ -1,0 +1,44 @@
+From 8e02dd6c42c86afbf2d847666c6760c64bb6b957 Mon Sep 17 00:00:00 2001
+From: ByteBrigand <138805692+ByteBrigand@users.noreply.github.com>
+Date: Thu, 29 Oct 2026 22:36:45 +0100
+Subject: [PATCH] mtd: spi-nor: Exit 4-byte mode on restore with
+ broken-flash-reset
+
+On the ASRock E3C236D4M-4L (AST2400, MX25L25635F) U-Boot switches the
+flash into 4-byte address mode (EN4B) while Linux uses the dedicated
+4-byte opcodes and never leaves that mode.  A warm reset then leaves
+the flash in 4-byte mode and the SoC boot ROM, which reads with 3-byte
+addresses, fails to boot until the next power cycle.
+
+When the board declares broken-flash-reset, exit 4-byte address mode on
+shutdown regardless of whether 4-byte opcodes are in use.
+
+Upstream-Status: Pending
+
+---
+ drivers/mtd/spi-nor/core.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/mtd/spi-nor/core.c b/drivers/mtd/spi-nor/core.c
+index 037407f..596ab16 100644
+--- a/drivers/mtd/spi-nor/core.c
++++ b/drivers/mtd/spi-nor/core.c
+@@ -3375,9 +3375,12 @@ static void spi_nor_restore(struct spi_nor *nor)
+ {
+ 	int ret;
+ 
+-	/* restore the addressing mode */
+-	if (nor->addr_nbytes == 4 && !(nor->flags & SNOR_F_4B_OPCODES) &&
+-	    nor->flags & SNOR_F_BROKEN_RESET) {
++	/*
++	 * restore the addressing mode; with "broken-flash-reset" do it even
++	 * when 4B opcodes are used, since the bootloader may have switched
++	 * the flash to 4-byte address mode behind our back
++	 */
++	if (nor->addr_nbytes == 4 && nor->flags & SNOR_F_BROKEN_RESET) {
+ 		ret = spi_nor_set_4byte_addr_mode(nor, false);
+ 		if (ret)
+ 			/*
+-- 
+2.47.3
+

@@ -1,0 +1,6 @@
+[Unit]
+Description=Recover fan control from a stale failsafe state
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/fan-failsafe-watchdog

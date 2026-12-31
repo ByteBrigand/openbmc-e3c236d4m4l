@@ -1,0 +1,38 @@
+From 19bc188f699051baf29ee1260b3d7f694cf8b1b1 Mon Sep 17 00:00:00 2001
+From: ByteBrigand <138805692+ByteBrigand@users.noreply.github.com>
+Date: Thu, 29 Oct 2026 23:37:02 +0100
+Subject: [PATCH] hwmon: aspeed-pwm-tacho: Wait longer for slow fan tach
+ results
+
+With the default type M clocking the measurement period is about
+200 ms and the driver only waits one period for a result.  Fans
+running at a few hundred RPM (e.g. case fans at 20-35% duty on the
+ASRock E3C236D4M-4L) then mostly return -ETIMEDOUT, which makes fan
+control flap into failsafe.  Wait up to four periods instead.
+
+Upstream-Status: Pending
+
+---
+ drivers/hwmon/aspeed-pwm-tacho.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/hwmon/aspeed-pwm-tacho.c b/drivers/hwmon/aspeed-pwm-tacho.c
+index 4c62487..6e1e0a6 100644
+--- a/drivers/hwmon/aspeed-pwm-tacho.c
++++ b/drivers/hwmon/aspeed-pwm-tacho.c
+@@ -540,7 +540,11 @@ static int aspeed_get_fan_tach_ch_rpm(struct aspeed_pwm_tacho_data *priv,
+ 	type = priv->pwm_port_type[fan_tach_ch_source];
+ 
+ 	msec = (1000 / aspeed_get_fan_tach_ch_measure_period(priv, type));
+-	usec = msec * 1000;
++	/*
++	 * A single measurement period is too short for slow fans (a few
++	 * hundred RPM) to deliver the edges needed for a result; allow a few.
++	 */
++	usec = msec * 1000 * 4;
+ 
+ 	ret = regmap_read_poll_timeout(
+ 		priv->regmap,
+-- 
+2.47.3
+

@@ -1,0 +1,15 @@
+[Unit]
+Description=Publish SSH host key fingerprints for bmcweb
+After=dropbearkey.service dropbear-migrate-key-location.service
+# bmcweb indexes /usr/share/www when the service starts.  Don't order
+# against bmcweb.socket: sockets start before basic.target and that creates
+# an ordering cycle which systemd breaks by dropping the socket.
+Before=bmcweb.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ssh-identity/generate
+
+[Install]
+WantedBy=multi-user.target

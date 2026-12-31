@@ -1,0 +1,84 @@
+From 9cab84c072f37f74c138c4cd85b98dec0a74dbe6 Mon Sep 17 00:00:00 2001
+From: ByteBrigand <138805692+ByteBrigand@users.noreply.github.com>
+Date: Thu, 29 Oct 2026 21:40:18 +0100
+Subject: [PATCH] peci: cputemp: Add Skylake and Kaby Lake client CPUs
+
+Xeon E3 v5/v6 (Skylake/Kaby Lake client) support the PECI GetTemp()
+and package config Temperature Target reads used for the die
+temperature, Tjmax, Tcontrol and Tthrottle, but have no RESOLVED_CORES
+register in PCI config space, so per-core readings are not available.
+
+Bind peci-cpu to these models and let cputemp skip core enumeration
+when the generation has no RESOLVED_CORES register.
+
+Upstream-Status: Pending
+
+---
+ drivers/hwmon/peci/cputemp.c | 17 +++++++++++++++++
+ drivers/peci/cpu.c           |  8 ++++++++
+ 2 files changed, 25 insertions(+)
+
+diff --git a/drivers/hwmon/peci/cputemp.c b/drivers/hwmon/peci/cputemp.c
+index f4277a1..ab383b6 100644
+--- a/drivers/hwmon/peci/cputemp.c
++++ b/drivers/hwmon/peci/cputemp.c
+@@ -424,6 +424,10 @@ static void check_resolved_cores(struct peci_cputemp *priv)
+ 	 * provide other sensor data.
+ 	 */
+ 
++	/* Client parts have no RESOLVED_CORES register reachable over PECI */
++	if (!priv->gen_info->reg)
++		return;
++
+ 	if (init_core_mask(priv))
+ 		return;
+ 
+@@ -559,6 +563,11 @@ static const struct cpu_info cpu_skx = {
+ 	.thermal_margin_to_millidegree = &dts_ten_dot_six_to_millidegree,
+ };
+ 
++static const struct cpu_info cpu_skl = {
++	.min_peci_revision = 0x30,
++	.thermal_margin_to_millidegree = &dts_ten_dot_six_to_millidegree,
++};
++
+ static const struct cpu_info cpu_icx = {
+ 	.reg		= &resolved_cores_reg_icx,
+ 	.min_peci_revision = 0x40,
+@@ -594,6 +603,14 @@ static const struct auxiliary_device_id peci_cputemp_ids[] = {
+ 		.name = "peci_cpu.cputemp.skx",
+ 		.driver_data = (kernel_ulong_t)&cpu_skx,
+ 	},
++	{
++		.name = "peci_cpu.cputemp.skl",
++		.driver_data = (kernel_ulong_t)&cpu_skl,
++	},
++	{
++		.name = "peci_cpu.cputemp.kbl",
++		.driver_data = (kernel_ulong_t)&cpu_skl,
++	},
+ 	{
+ 		.name = "peci_cpu.cputemp.icx",
+ 		.driver_data = (kernel_ulong_t)&cpu_icx,
+diff --git a/drivers/peci/cpu.c b/drivers/peci/cpu.c
+index fbccc1d..885f7a8 100644
+--- a/drivers/peci/cpu.c
++++ b/drivers/peci/cpu.c
+@@ -305,6 +305,14 @@ static const struct peci_device_id peci_cpu_device_ids[] = {
+ 		.x86_vfm = INTEL_BROADWELL_D,
+ 		.data	= "bdxd",
+ 	},
++	{ /* Skylake client, e.g. Xeon E3 v5 */
++		.x86_vfm = INTEL_SKYLAKE,
++		.data	= "skl",
++	},
++	{ /* Kaby Lake client, e.g. Xeon E3 v6 */
++		.x86_vfm = INTEL_KABYLAKE,
++		.data	= "kbl",
++	},
+ 	{ /* Skylake Xeon */
+ 		.x86_vfm = INTEL_SKYLAKE_X,
+ 		.data	= "skx",
+-- 
+2.47.3
+

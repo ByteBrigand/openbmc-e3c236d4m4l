@@ -1,0 +1,40 @@
+From 2a1174d81f3f9640436fa490bfbf9f5e44ac003c Mon Sep 17 00:00:00 2001
+From: ByteBrigand <138805692+ByteBrigand@users.noreply.github.com>
+Date: Fri, 30 Oct 2026 00:03:16 +0100
+Subject: [PATCH] hwmon: aspeed-pwm-tacho: Report 0 RPM when no tach result
+ arrives
+
+On the ASRock E3C236D4M-4L the case fans running at 20-35% duty often
+produce no tach result within the measurement window, and the
+resulting -ETIMEDOUT is turned into a failed sensor by dbus-sensors,
+sending phosphor-pid-control into failsafe.  Treat a timeout like a
+stopped fan and report 0 RPM.
+
+Upstream-Status: Inappropriate [board workaround]
+
+---
+ drivers/hwmon/aspeed-pwm-tacho.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/hwmon/aspeed-pwm-tacho.c b/drivers/hwmon/aspeed-pwm-tacho.c
+index 6e1e0a6..6c27e77 100644
+--- a/drivers/hwmon/aspeed-pwm-tacho.c
++++ b/drivers/hwmon/aspeed-pwm-tacho.c
+@@ -556,7 +556,13 @@ static int aspeed_get_fan_tach_ch_rpm(struct aspeed_pwm_tacho_data *priv,
+ 
+ 	mutex_unlock(&priv->tach_lock);
+ 
+-	/* return -ETIMEDOUT if we didn't get an answer. */
++	/*
++	 * No complete tach period within the window means the fan is stopped
++	 * or too slow to measure; report 0 RPM rather than an error so that
++	 * slow-running fans don't make fan control fail safe.
++	 */
++	if (ret == -ETIMEDOUT)
++		return 0;
+ 	if (ret)
+ 		return ret;
+ 
+-- 
+2.47.3
+

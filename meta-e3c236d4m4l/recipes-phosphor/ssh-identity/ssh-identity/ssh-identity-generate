@@ -1,0 +1,70 @@
+#!/bin/sh
+# Write /run/ssh-identity/index.html with the SSH host key fingerprints and
+# known_hosts lines, for bmcweb to serve at /.
+set -eu
+
+. /etc/default/ssh-identity
+SSH_HOSTS=${SSH_HOSTS:-$(cat /proc/sys/kernel/hostname)}
+
+OUT=/run/ssh-identity
+mkdir -p "$OUT"
+tmp="$OUT/index.html.new"
+
+{
+    cat <<EOF
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$TITLE</title>
+<link rel="stylesheet" href="/ssh-identity.css">
+</head>
+<body>
+<main>
+<h1>$TITLE</h1>
+<p>OpenBMC on ASRock Rack E3C236D4M-4L. If your browser
+trusts this BMC's TLS certificate, the SSH host keys below can be trusted to
+belong to this BMC.  With the default self-signed certificate they can't.</p>
+
+<h2>SSH host key fingerprints</h2>
+<table>
+<thead><tr><th>Type</th><th>SHA256 fingerprint</th></tr></thead>
+<tbody>
+EOF
+
+    known=""
+    for key in /etc/dropbear/dropbear_*_host_key; do
+        [ -f "$key" ] || continue
+        info=$(dropbearkey -y -f "$key")
+        pub=$(echo "$info" | grep -E '^(ssh-|ecdsa-)' | cut -d' ' -f1,2)
+        fp=$(echo "$info" | sed -n 's/^Fingerprint: //p')
+        type=${pub%% *}
+        echo "<tr><td>$type</td><td><code>$fp</code></td></tr>"
+        known="$known$SSH_HOSTS $pub
+"
+    done
+
+    cat <<EOF
+</tbody>
+</table>
+
+<h2>known_hosts lines</h2>
+<p>Append these to <code>~/.ssh/known_hosts</code> to trust this BMC without
+a first-connection prompt:</p>
+<pre>$known</pre>
+
+<h2>Checking a fingerprint</h2>
+<p>On first connection, compare the fingerprint your SSH client shows with
+the table above. For a host already in <code>known_hosts</code>:</p>
+<pre>ssh-keygen -l -F ${SSH_HOSTS%%,*}</pre>
+
+<p class="meta">Generated $(date -u '+%Y-%m-%d %H:%M UTC') &middot;
+<a href="/redfish/v1">Redfish API</a></p>
+</main>
+</body>
+</html>
+EOF
+} > "$tmp"
+
+mv "$tmp" "$OUT/index.html"

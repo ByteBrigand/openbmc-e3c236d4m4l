@@ -1,0 +1,47 @@
+#!/bin/sh
+# Obtain or renew the BMC's HTTPS certificate from Let's Encrypt with a
+# DNS-01 challenge, then install it through phosphor-certificate-manager
+# whenever the certificate bmcweb serves differs from the current one.
+set -eu
+
+. /etc/default/acme-bmc
+
+STATE=/var/lib/acme
+ACME="/usr/share/acme.sh/acme.sh --home /usr/share/acme.sh --config-home $STATE"
+CERT_DIR="$STATE/${DOMAIN}_ecc"
+
+umask 077
+mkdir -p "$STATE"
+
+token=$(cat "$TOKEN_FILE")
+export "$TOKEN_VAR=$token"
+
+# --issue renews only when due; it exits 2 when there is nothing to do.
+rc=0
+$ACME --issue --server letsencrypt --keylength ec-256 \
+    --accountemail "$EMAIL" --dns "$DNS_API" -d "$DOMAIN" || rc=$?
+if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+    echo "acme.sh failed with exit code $rc" >&2
+    exit "$rc"
+fi
+
+fingerprint() {
+    openssl x509 -noout -fingerprint -sha256
+}
+
+want=$(fingerprint < "$CERT_DIR/fullchain.cer")
+have=$(openssl s_client -connect localhost:443 -servername "$DOMAIN" \
+           </dev/null 2>/dev/null | fingerprint || true)
+
+if [ "$want" = "$have" ]; then
+    echo "Served certificate is current"
+    exit 0
+fi
+
+pem=$(mktemp /tmp/acme-bmc.XXXXXX)
+trap 'rm -f "$pem"' EXIT
+cat "$CERT_DIR/$DOMAIN.key" "$CERT_DIR/fullchain.cer" > "$pem"
+busctl call xyz.openbmc_project.Certs.Manager.Server.Https \
+    /xyz/openbmc_project/certs/server/https/1 \
+    xyz.openbmc_project.Certs.Replace Replace s "$pem"
+echo "Installed certificate $want"

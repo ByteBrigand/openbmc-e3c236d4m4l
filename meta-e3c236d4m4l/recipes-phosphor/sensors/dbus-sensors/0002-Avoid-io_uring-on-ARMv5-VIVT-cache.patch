@@ -1,0 +1,242 @@
+From: ByteBrigand <138805692+ByteBrigand@users.noreply.github.com>
+Subject: [PATCH] Don't use io_uring: lost completions on the ARM926 (VIVT cache)
+
+On the AST2400's ARM926EJ-S the io_uring SQ/CQ rings are mapped into user
+space without cache colouring (SHM_COLOUR is parisc-only), so the user and
+kernel views of the rings alias in the VIVT data cache.  Completions get
+lost: fansensor hung in io_cqring_wait without answering D-Bus,
+hwmontempsensor's power-on timer never fired (so the NCT6791 was never
+re-instantiated) or it spun at 80% CPU, and fan control fell back to
+failsafe.
+
+Go back to the epoll reactor and replace boost::asio::random_access_file
+(which needs io_uring) with a pread()-based stand-in that posts its
+completion to the io_context.
+
+Upstream-Status: Inappropriate [ARMv5-specific workaround]
+---
+diff --git a/meson.build b/meson.build
+index e475a84eb..a740b7d23 100644
+--- a/meson.build
++++ b/meson.build
+@@ -26,8 +26,6 @@ add_project_arguments(
+     '-DBOOST_ALL_NO_LIB',
+     '-DBOOST_ASIO_DISABLE_THREADS',
+     '-DBOOST_ALLOW_DEPRECATED_HEADERS',
+-    '-DBOOST_ASIO_HAS_IO_URING',
+-    '-DBOOST_ASIO_DISABLE_EPOLL',
+     '-DJSON_NOEXCEPTION',
+     language: 'cpp',
+ )
+diff --git a/src/SyncFile.hpp b/src/SyncFile.hpp
+new file mode 100644
+index 000000000..d773cc924
+--- /dev/null
++++ b/src/SyncFile.hpp
+@@ -0,0 +1,109 @@
++#pragma once
++
++#include <fcntl.h>
++#include <unistd.h>
++
++#include <boost/asio/buffer.hpp>
++#include <boost/asio/error.hpp>
++#include <boost/asio/io_context.hpp>
++#include <boost/asio/post.hpp>
++#include <boost/system/error_code.hpp>
++#include <boost/system/system_error.hpp>
++
++#include <cerrno>
++#include <cstdint>
++#include <string>
++#include <utility>
++
++// Stand-in for boost::asio::random_access_file for platforms where io_uring
++// cannot be used.  The read itself is a synchronous pread() (sysfs attributes
++// return promptly); the completion handler is posted to the io_context so the
++// calling code keeps its asynchronous structure.
++class SyncRandomAccessFile
++{
++  public:
++    static constexpr int read_only = O_RDONLY;
++
++    explicit SyncRandomAccessFile(boost::asio::io_context& io) : io(io) {}
++
++    SyncRandomAccessFile(boost::asio::io_context& io, const std::string& path,
++                         int flags) : io(io)
++    {
++        open(path, flags);
++    }
++
++    SyncRandomAccessFile(const SyncRandomAccessFile&) = delete;
++    SyncRandomAccessFile& operator=(const SyncRandomAccessFile&) = delete;
++    SyncRandomAccessFile(SyncRandomAccessFile&&) = delete;
++    SyncRandomAccessFile& operator=(SyncRandomAccessFile&&) = delete;
++
++    ~SyncRandomAccessFile()
++    {
++        close();
++    }
++
++    void open(const std::string& path, int flags)
++    {
++        close();
++        fd = ::open(path.c_str(), flags | O_CLOEXEC);
++        if (fd < 0)
++        {
++            throw boost::system::system_error(
++                boost::system::error_code(errno,
++                                          boost::system::system_category()),
++                "open");
++        }
++    }
++
++    bool is_open() const
++    {
++        return fd >= 0;
++    }
++
++    void close()
++    {
++        if (fd >= 0)
++        {
++            ::close(fd);
++            fd = -1;
++        }
++    }
++
++    template <typename Handler>
++    void async_read_some_at(uint64_t offset,
++                            const boost::asio::mutable_buffer& buffer,
++                            Handler&& handler)
++    {
++        boost::system::error_code ec;
++        std::size_t bytesRead = 0;
++        if (fd < 0)
++        {
++            ec = boost::system::errc::make_error_code(
++                boost::system::errc::bad_file_descriptor);
++        }
++        else
++        {
++            ssize_t n = ::pread(fd, buffer.data(), buffer.size(),
++                                static_cast<off_t>(offset));
++            if (n < 0)
++            {
++                ec = boost::system::error_code(
++                    errno, boost::system::system_category());
++            }
++            else if (n == 0 && buffer.size() != 0)
++            {
++                ec = boost::asio::error::eof;
++            }
++            else
++            {
++                bytesRead = static_cast<std::size_t>(n);
++            }
++        }
++        boost::asio::post(io, [handler = std::forward<Handler>(handler), ec,
++                               bytesRead]() mutable { handler(ec, bytesRead); });
++    }
++
++  private:
++    boost::asio::io_context& io;
++    int fd = -1;
++};
+diff --git a/src/fan/TachSensor.cpp b/src/fan/TachSensor.cpp
+index 59ed24028..438de8e51 100644
+--- a/src/fan/TachSensor.cpp
++++ b/src/fan/TachSensor.cpp
+@@ -25,7 +25,7 @@
+ #include <boost/asio/buffer.hpp>
+ #include <boost/asio/error.hpp>
+ #include <boost/asio/io_context.hpp>
+-#include <boost/asio/random_access_file.hpp>
++#include "SyncFile.hpp"
+ #include <phosphor-logging/lg2.hpp>
+ #include <sdbusplus/asio/connection.hpp>
+ #include <sdbusplus/asio/object_server.hpp>
+@@ -59,7 +59,7 @@ TachSensor::TachSensor(
+            objectType, false, false, limits.second, limits.first, conn,
+            powerState),
+     objServer(objectServer), redundancy(redundancy), presence(presenceGpio),
+-    inputDev(io, path, boost::asio::random_access_file::read_only),
++    inputDev(io, path, SyncRandomAccessFile::read_only),
+     waitTimer(io), path(path), led(ledIn)
+ {
+     sensorInterface = objectServer.add_interface(
+diff --git a/src/fan/TachSensor.hpp b/src/fan/TachSensor.hpp
+index 1be0e9341..66933563f 100644
+--- a/src/fan/TachSensor.hpp
++++ b/src/fan/TachSensor.hpp
+@@ -6,7 +6,7 @@
+ #include "sensor.hpp"
+ 
+ #include <boost/asio/io_context.hpp>
+-#include <boost/asio/random_access_file.hpp>
++#include "SyncFile.hpp"
+ #include <boost/asio/steady_timer.hpp>
+ #include <boost/container/flat_map.hpp>
+ #include <phosphor-logging/lg2.hpp>
+@@ -87,7 +87,7 @@ class TachSensor :
+     std::shared_ptr<PresenceGpio> presence;
+     std::shared_ptr<sdbusplus::asio::dbus_interface> itemIface;
+     std::shared_ptr<sdbusplus::asio::dbus_interface> itemAssoc;
+-    boost::asio::random_access_file inputDev;
++    SyncRandomAccessFile inputDev;
+     boost::asio::steady_timer waitTimer;
+     std::string path;
+     std::optional<std::string> led;
+diff --git a/src/hwmon-temp/HwmonTempSensor.cpp b/src/hwmon-temp/HwmonTempSensor.cpp
+index 2957b099f..298883638 100644
+--- a/src/hwmon-temp/HwmonTempSensor.cpp
++++ b/src/hwmon-temp/HwmonTempSensor.cpp
+@@ -25,7 +25,7 @@
+ #include <boost/asio/buffer.hpp>
+ #include <boost/asio/error.hpp>
+ #include <boost/asio/io_context.hpp>
+-#include <boost/asio/random_access_file.hpp>
++#include "SyncFile.hpp"
+ #include <phosphor-logging/lg2.hpp>
+ #include <sdbusplus/asio/connection.hpp>
+ #include <sdbusplus/asio/object_server.hpp>
+@@ -63,7 +63,7 @@ HwmonTempSensor::HwmonTempSensor(
+            false, thisSensorParameters.maxValue, thisSensorParameters.minValue,
+            conn, powerState),
+     i2cDevice(i2cDevice), objServer(objectServer),
+-    inputDev(io, path, boost::asio::random_access_file::read_only),
++    inputDev(io, path, SyncRandomAccessFile::read_only),
+     waitTimer(io), path(path), offsetValue(thisSensorParameters.offsetValue),
+     scaleValue(thisSensorParameters.scaleValue),
+     sensorPollMs(static_cast<unsigned int>(pollRate * 1000))
+@@ -104,7 +104,7 @@ void HwmonTempSensor::activate(const std::string& newPath,
+     }
+     path = newPath;
+     i2cDevice = newI2CDevice;
+-    inputDev.open(path, boost::asio::random_access_file::read_only);
++    inputDev.open(path, SyncRandomAccessFile::read_only);
+     markAvailable(true);
+     setupRead();
+ }
+diff --git a/src/hwmon-temp/HwmonTempSensor.hpp b/src/hwmon-temp/HwmonTempSensor.hpp
+index 0c27ef960..e80319cfe 100644
+--- a/src/hwmon-temp/HwmonTempSensor.hpp
++++ b/src/hwmon-temp/HwmonTempSensor.hpp
+@@ -6,7 +6,7 @@
+ #include "sensor.hpp"
+ 
+ #include <boost/asio/io_context.hpp>
+-#include <boost/asio/random_access_file.hpp>
++#include "SyncFile.hpp"
+ #include <boost/asio/steady_timer.hpp>
+ #include <sdbusplus/asio/connection.hpp>
+ #include <sdbusplus/asio/object_server.hpp>
+@@ -59,7 +59,7 @@ class HwmonTempSensor :
+     std::array<char, 128> readBuf{};
+     std::shared_ptr<I2CDevice> i2cDevice;
+     sdbusplus::asio::object_server& objServer;
+-    boost::asio::random_access_file inputDev;
++    SyncRandomAccessFile inputDev;
+     boost::asio::steady_timer waitTimer;
+     std::string path;
+     double offsetValue;

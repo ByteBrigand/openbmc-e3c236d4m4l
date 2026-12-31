@@ -1,0 +1,78 @@
+From 86573cad8eacc510132b4bd1c66b63a2d2cc9b29 Mon Sep 17 00:00:00 2001
+From: ByteBrigand <138805692+ByteBrigand@users.noreply.github.com>
+Date: Thu, 29 Oct 2026 16:10:49 +0100
+Subject: [PATCH] Allow boards without button/POST-complete GPIOs; drive
+ outputs open-drain
+
+The ASRock E3C236D4M-4L (AST2400) has no BMC-visible power/reset button
+or POST-complete lines, and its power/reset outputs are driven by the
+stock firmware open-drain style (pulled low, then released).
+
+- Skip PowerButton, ResetButton and PostComplete when LineName is empty.
+- Request output lines with FLAG_OPEN_DRAIN.
+
+Upstream-Status: Pending
+
+---
+ src/power_control.cpp | 24 ++++++++++++++++++++----
+ 1 file changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/src/power_control.cpp b/src/power_control.cpp
+index 020066f..9327572 100644
+--- a/src/power_control.cpp
++++ b/src/power_control.cpp
+@@ -1151,7 +1151,11 @@ static bool setGPIOOutput(const std::string& name, bool value,
+     // Request GPIO output to specified value
+     try
+     {
+-        gpioLine.request({appName, gpiod::line_request::DIRECTION_OUTPUT, {}},
++        // Request outputs as open-drain so a deasserted (high) line is
++        // released instead of driven, matching boards where the BMC output is
++        // wire-ORed with the front panel button.
++        gpioLine.request({appName, gpiod::line_request::DIRECTION_OUTPUT,
++                          gpiod::line_request::FLAG_OPEN_DRAIN},
+                          value);
+     }
+     catch (const std::exception& e)
+@@ -2596,7 +2600,11 @@ int main(int argc, char* argv[])
+     }
+ 
+     // Request POWER_BUTTON GPIO events
+-    if (powerButtonConfig.type == ConfigType::GPIO)
++    if (powerButtonConfig.type == ConfigType::GPIO && powerButtonConfig.lineName.empty())
++    {
++        lg2::info("powerButton GPIO not defined, skipping.");
++    }
++    else if (powerButtonConfig.type == ConfigType::GPIO)
+     {
+         if (!requestGPIOEvents(powerButtonConfig.lineName, powerButtonHandler,
+                                powerButtonLine, powerButtonEvent))
+@@ -2612,7 +2620,11 @@ int main(int argc, char* argv[])
+     }
+ 
+     // Request RESET_BUTTON GPIO events
+-    if (resetButtonConfig.type == ConfigType::GPIO)
++    if (resetButtonConfig.type == ConfigType::GPIO && resetButtonConfig.lineName.empty())
++    {
++        lg2::info("resetButton GPIO not defined, skipping.");
++    }
++    else if (resetButtonConfig.type == ConfigType::GPIO)
+     {
+         if (!requestGPIOEvents(resetButtonConfig.lineName, resetButtonHandler,
+                                resetButtonLine, resetButtonEvent))
+@@ -2677,7 +2689,11 @@ int main(int argc, char* argv[])
+ 
+     bool postCompleteConfigured = false;
+     // Request POST_COMPLETE GPIO events
+-    if (postCompleteConfig.type == ConfigType::GPIO)
++    if (postCompleteConfig.type == ConfigType::GPIO && postCompleteConfig.lineName.empty())
++    {
++        lg2::info("postComplete GPIO not defined, skipping.");
++    }
++    else if (postCompleteConfig.type == ConfigType::GPIO)
+     {
+         if (!requestGPIOEvents(postCompleteConfig.lineName, postCompleteHandler,
+                                postCompleteLine, postCompleteEvent))
+-- 
+2.47.3
+

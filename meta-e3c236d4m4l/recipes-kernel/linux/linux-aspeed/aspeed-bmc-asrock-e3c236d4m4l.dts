@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * ASRock Rack E3C236D4M-4L BMC (AST2400)
+ *
+ * GPIO assignments were recovered from the stock AMI MegaRAC 7.22 firmware
+ * (libipmipdk) and checked against a live read of the pin states.  Pins whose
+ * purpose is unknown but which the stock firmware drives are hogged to the
+ * same state.
+ */
+/dts-v1/;
+
+#include "aspeed-g4.dtsi"
+#include <dt-bindings/gpio/aspeed-gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/ {
+	model = "ASRock E3C236D4M-4L BMC";
+	compatible = "asrock,e3c236d4m4l-bmc", "aspeed,ast2400";
+
+	/* U-Boot fills in the MACs from its ethaddr and eth1addr variables */
+	aliases {
+		ethernet0 = &mac0;
+		ethernet1 = &mac1;
+	};
+
+	chosen {
+		stdout-path = &uart5;
+		bootargs = "console=ttyS4,115200 earlycon";
+	};
+
+	memory@40000000 {
+		reg = <0x40000000 0x10000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* VGA framebuffer; the stock firmware only used mem=210M */
+		vga_memory: framebuffer@4e000000 {
+			no-map;
+			reg = <0x4e000000 0x02000000>;
+		};
+
+		/*
+		 * Video engine capture and JPEG buffers (no CMA in this kernel).
+		 * Placed by the kernel: U-Boot puts the initrd near the top of
+		 * RAM, where a fixed no-map region fails to reserve.
+		 */
+		video_engine_memory: jpegbuffer {
+			compatible = "shared-dma-pool";
+			no-map;
+			size = <0x02000000>;
+			alignment = <0x01000000>;
+			alloc-ranges = <0x44000000 0x08000000>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		heartbeat {
+			gpios = <&gpio ASPEED_GPIO(D, 0) GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "timer";
+		};
+
+		system-fault {
+			gpios = <&gpio ASPEED_GPIO(D, 2) GPIO_ACTIVE_LOW>;
+			panic-indicator;
+		};
+	};
+
+	iio-hwmon {
+		compatible = "iio-hwmon";
+		io-channels = <&adc 0>, <&adc 1>, <&adc 2>, <&adc 3>, <&adc 4>,
+			<&adc 5>, <&adc 6>, <&adc 7>, <&adc 8>, <&adc 9>,
+			<&adc 10>, <&adc 11>, <&adc 12>;
+	};
+};
+
+&fmc {
+	status = "okay";
+	flash@0 {
+		status = "okay";
+		m25p,fast-read;
+		label = "bmc";
+		/*
+		 * U-Boot leaves the MX25L25635F in 4-byte address mode; have
+		 * Linux drop back to 3-byte mode so the boot ROM can read the
+		 * flash after a warm reset.
+		 */
+		broken-flash-reset;
+		spi-max-frequency = <50000000>; /* 50 MHz */
+#include "openbmc-flash-layout.dtsi"
+	};
+};
+
+/*
+ * Host BIOS flash (W25Q128, 16 MB).  Normally the SCU70[13:12] strap passes
+ * it through to the PCH and the flash probe fails harmlessly at boot;
+ * host-spi switches the strap to BMC master mode (host off) and binds it.
+ */
+&spi {
+	status = "okay";
+
+	flash@0 {
+		status = "okay";
+		label = "pnor";
+		spi-max-frequency = <20000000>;
+		spi-rx-bus-width = <1>;
+	};
+};
+
+&uart5 {
+	status = "okay";
+};
+
+/* NC-SI to the shared host NIC; this is what the stock firmware used */
+&mac0 {
+	status = "okay";
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_rmii1_default>;
+	use-ncsi;
+};
+
+/* Dedicated BMC LAN port */
+&mac1 {
+	status = "okay";
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_rgmii2_default &pinctrl_mdio2_default>;
+};
+
+&i2c0 {
+	status = "okay";
+};
+
+/*
+ * NCT6791D Super I/O hardware monitor at 0x2d.  It only answers while the
+ * host is powered, so dbus-sensors instantiates it on power-on rather than
+ * declaring it here.
+ */
+&i2c1 {
+	status = "okay";
+};
+
+&i2c2 {
+	status = "okay";
+};
+
+/* PCH SMLink, Intel SPS / Node Manager at 0x16 */
+&i2c3 {
+	status = "okay";
+};
+
+&i2c4 {
+	status = "okay";
+};
+
+&lpc_snoop {
+	status = "okay";
+	snoop-ports = <0x80>;
+};
+
+&lpc {
+	kcs3: kcs@2c {
+		compatible = "aspeed,ast2400-kcs-bmc-v2";
+		reg = <0x2c 0x1>, <0x38 0x1>, <0x44 0x1>;
+		interrupts = <8>;
+		clocks = <&syscon ASPEED_CLK_GATE_LCLK>;
+		aspeed,lpc-io-reg = <0xca2>;
+		status = "okay";
+	};
+};
+
+/* iKVM: capture of the onboard VGA, and USB keyboard/mouse to the host */
+&video {
+	status = "okay";
+	memory-region = <&video_engine_memory>;
+};
+
+&vhub {
+	status = "okay";
+};
+
+&peci0 {
+	status = "okay";
+};
+
+&adc {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_adc0_default
+			&pinctrl_adc1_default
+			&pinctrl_adc2_default
+			&pinctrl_adc3_default
+			&pinctrl_adc4_default
+			&pinctrl_adc5_default
+			&pinctrl_adc6_default
+			&pinctrl_adc7_default
+			&pinctrl_adc8_default
+			&pinctrl_adc9_default
+			&pinctrl_adc10_default
+			&pinctrl_adc11_default
+			&pinctrl_adc12_default>;
+};
+
+&pwm_tacho {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_pwm0_default
+			&pinctrl_pwm1_default
+			&pinctrl_pwm2_default
+			&pinctrl_pwm3_default
+			&pinctrl_pwm4_default
+			&pinctrl_pwm5_default
+			&pinctrl_pwm6_default
+			&pinctrl_pwm7_default>;
+
+	/* CPU_FAN1 */
+	fan@0 {
+		reg = <0x00>;
+		aspeed,fan-tach-ch = /bits/ 8 <0x00>;
+	};
+
+	/* REAR_FAN1 */
+	fan@2 {
+		reg = <0x02>;
+		aspeed,fan-tach-ch = /bits/ 8 <0x02>;
+	};
+
+	/* REAR_FAN2 */
+	fan@3 {
+		reg = <0x03>;
+		aspeed,fan-tach-ch = /bits/ 8 <0x03>;
+	};
+
+	/* FRNT_FAN1 */
+	fan@4 {
+		reg = <0x04>;
+		aspeed,fan-tach-ch = /bits/ 8 <0x04>;
+	};
+
+	/* FRNT_FAN2 */
+	fan@5 {
+		reg = <0x05>;
+		aspeed,fan-tach-ch = /bits/ 8 <0x05>;
+	};
+
+	/* FRNT_FAN3; the fitted fan ignores PWM (runs at full speed) */
+	fan@6 {
+		reg = <0x06>;
+		aspeed,fan-tach-ch = /bits/ 8 <0x06>;
+	};
+};
+
+&gpio {
+	status = "okay";
+	gpio-line-names =
+		/*  A */ "", "", "", "", "", "", "", "",
+		/*  B */ "", "", "", "", "", "", "", "",
+		/*  C */ "CASE_OPEN", "", "", "RESET_OUT",
+			"POWER_OUT", "ID_LED_STATUS_N", "ID_LED_TOGGLE_N", "",
+		/*  D */ "", "", "", "", "", "", "", "",
+		/*  E */ "", "", "", "", "", "", "", "",
+		/*  F */ "", "", "", "", "", "", "", "",
+		/*  G */ "HWM_BAT_EN", "", "", "", "", "", "", "",
+		/*  H */ "", "", "", "", "", "PS_PWROK", "ALERT_H6", "FAULT_H7",
+		/*  I */ "", "", "", "", "", "", "", "",
+		/*  J */ "BMC_THROTTLE_N", "CPU_THERMTRIP_N", "THERMTRIP_J2", "",
+			"", "", "", "",
+		/*  K */ "", "", "", "", "", "", "", "",
+		/*  L */ "", "", "", "", "", "", "", "",
+		/*  M */ "", "", "", "", "", "", "", "",
+		/*  N */ "", "", "", "", "", "", "", "",
+		/*  O */ "", "", "", "", "", "", "", "",
+		/*  P */ "ALERT_P0", "ALERT_P1", "ALERT_P2", "ALERT_P3",
+			"", "FAULT_P5", "", "",
+		/*  Q */ "", "", "", "", "", "STRAP_Q5", "STRAP_Q6", "";
+
+	/* Driven low by the stock firmware at init; purpose unknown */
+	d3-hog {
+		gpio-hog;
+		gpios = <ASPEED_GPIO(D, 3) GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "STOCK_D3_LOW";
+	};
+
+	h4-hog {
+		gpio-hog;
+		gpios = <ASPEED_GPIO(H, 4) GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "STOCK_H4_LOW";
+	};
+};

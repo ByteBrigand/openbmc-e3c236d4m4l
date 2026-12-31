@@ -1,0 +1,38 @@
+From a6b71c2d0dce1abba700dfcd333ef49cb11059e4 Mon Sep 17 00:00:00 2001
+From: ByteBrigand <138805692+ByteBrigand@users.noreply.github.com>
+Date: Thu, 29 Oct 2026 19:39:18 +0100
+Subject: [PATCH] stop_token: don't emit yield on pre-ARMv6K cores
+
+The yield hint only exists on ARMv6K and later; assembling it for an
+ARMv5 target (e.g. ARM926EJ-S in the ASPEED AST2400) fails with
+"selected processor does not support 'yield' in ARM mode".  Use the
+same architecture check as __spin_loop_pause() and fall back to nop.
+
+Upstream-Status: Pending
+
+---
+ include/stdexec/stop_token.hpp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/include/stdexec/stop_token.hpp b/include/stdexec/stop_token.hpp
+index f74a6d2c..08a4284b 100644
+--- a/include/stdexec/stop_token.hpp
++++ b/include/stdexec/stop_token.hpp
+@@ -54,8 +54,13 @@ namespace STDEXEC::__stok
+     ::_mm_pause();
+ #  elif defined(__i386__) || defined(__x86_64__) || defined(_M_X64)
+     asm volatile("pause");
+-#  elif defined(__aarch64__) || defined(__arm__)
++#  elif defined(__aarch64__) || (defined(__arm__) && defined(__ARM_ARCH) && \
++                                   (__ARM_ARCH >= 7 || defined(__ARM_ARCH_6K__) ||            \
++                                    defined(__ARM_ARCH_6Z__) || defined(__ARM_ARCH_6ZK__) || \
++                                    defined(__ARM_ARCH_6T2__)))
+     asm volatile("yield");
++#  elif defined(__arm__)
++    asm volatile("nop");
+ #  elif defined(__powerpc64__)
+     asm volatile("or 27,27,27");
+ #  endif
+-- 
+2.47.3
+

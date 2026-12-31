@@ -1,0 +1,92 @@
+#!/bin/sh
+# host-spi status|bmc|host
+#
+# The AST2400 routes the host BIOS flash through its SPI1 pins.  SCU70[13:12]
+# selects the mode (from the stock AMI host_spi_flash_hw driver):
+#   01 = BMC SPI master: the BMC's 1e630000.spi controller owns the chip
+#   11 = pass-through:   the PCH owns the chip (normal operation)
+# "bmc" needs the host off; the chip then appears as the "pnor" MTD device.
+set -eu
+
+SCU=0x1e6e2000
+STRAP=0x1e6e2070
+CTRL=/sys/bus/platform/devices/1e630000.spi
+
+strap_mode() {
+    echo $(( ($(devmem $STRAP 32) >> 12) & 3 ))
+}
+
+set_strap() {
+    unlocked=$(devmem $SCU 32)
+    [ "$((unlocked))" -eq 1 ] || devmem $SCU 32 0x1688a8a8
+    v=$(devmem $STRAP 32)
+    devmem $STRAP 32 $(( (v & ~0x3000) | ($1 << 12) ))
+    [ "$((unlocked))" -eq 1 ] || devmem $SCU 32 0
+}
+
+flash_dev() {
+    for d in "$CTRL"/spi_master/spi*/spi*.0; do
+        [ -e "$d" ] && basename "$d" && return
+    done
+    return 1
+}
+
+pnor_mtd() {
+    grep '"pnor"' /proc/mtd | cut -d: -f1
+}
+
+prop() {
+    busctl get-property "xyz.openbmc_project.State.$1" \
+        "/xyz/openbmc_project/state/$2" "xyz.openbmc_project.State.$1" \
+        "$3" | cut -d'"' -f2
+}
+
+# x86-power-control derives the chassis state from PS_PWROK (which it holds)
+host_off() {
+    chassis=$(prop Chassis chassis0 CurrentPowerState)
+    host=$(prop Host host0 CurrentHostState)
+    [ "${chassis##*.}" = Off ] && [ "${host##*.}" = Off ]
+}
+
+status() {
+    case $(strap_mode) in
+        1) echo "mode: bmc (BMC SPI master)" ;;
+        3) echo "mode: host (PCH pass-through)" ;;
+        *) echo "mode: other (SCU70[13:12]=$(strap_mode))" ;;
+    esac
+    m=$(pnor_mtd)
+    echo "mtd: ${m:-none}"
+}
+
+case "${1:-status}" in
+status)
+    status
+    ;;
+bmc)
+    if ! host_off; then
+        echo "host-spi: host is not off; refusing to take its BIOS flash" >&2
+        exit 1
+    fi
+    dev=$(flash_dev)
+    set_strap 1
+    [ -e /sys/bus/spi/drivers/spi-nor/$dev ] ||
+        echo "$dev" > /sys/bus/spi/drivers/spi-nor/bind || {
+            echo "host-spi: flash did not probe; handing it back" >&2
+            set_strap 3
+            exit 1
+        }
+    status
+    echo "Run 'host-spi host' before powering the host on."
+    ;;
+host)
+    dev=$(flash_dev)
+    [ ! -e /sys/bus/spi/drivers/spi-nor/$dev ] ||
+        echo "$dev" > /sys/bus/spi/drivers/spi-nor/unbind
+    set_strap 3
+    status
+    ;;
+*)
+    echo "usage: host-spi status|bmc|host" >&2
+    exit 2
+    ;;
+esac
